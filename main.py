@@ -10,11 +10,17 @@ import re
 app = FastAPI(title="Instagram Bot API")
 
 pool: dict[str, Client] = {}
+pending_challenges: dict[str, dict] = {}
 
 
 class AccountRequest(BaseModel):
     username: str
     password: str
+
+
+class ChallengeRequest(BaseModel):
+    username: str
+    code: str
 
 
 class LinkRequest(BaseModel):
@@ -49,15 +55,30 @@ def pool_add(req: AccountRequest):
     try:
         cl.login(req.username, req.password)
     except ChallengeRequired:
-        try:
-            cl.challenge_resolve_auto(req.username)
-            cl.login(req.username, req.password)
-        except Exception:
-            raise HTTPException(403, "Instagram dogrulama kodu istiyor. Once telefondan Instagram'a giris yap, dogrulamayi gec, sonra tekrar dene.")
+        pending_challenges[req.username] = {"client": cl, "password": req.password}
+        return {"status": "challenge", "message": "Instagram dogrulama kodu gonderdi. E-postani veya telefonunu kontrol et."}
     except Exception as e:
         raise HTTPException(400, str(e))
     pool[req.username] = cl
     return {"status": "ok", "message": f"{req.username} eklendi", "pool_size": len(pool)}
+
+
+@app.post("/pool/challenge")
+def pool_challenge(req: ChallengeRequest):
+    pending = pending_challenges.get(req.username)
+    if not pending:
+        raise HTTPException(404, "Bu hesap icin bekleyen dogrulama yok.")
+    cl = pending["client"]
+    try:
+        cl.challenge_code_handler = lambda username, choice: req.code
+        cl.challenge_resolve(cl.last_json)
+        cl.login(req.username, pending["password"])
+        pool[req.username] = cl
+        del pending_challenges[req.username]
+        return {"status": "ok", "message": f"{req.username} eklendi", "pool_size": len(pool)}
+    except Exception as e:
+        del pending_challenges[req.username]
+        raise HTTPException(400, f"Dogrulama basarisiz: {str(e)}")
 
 
 @app.post("/pool/remove")
@@ -78,20 +99,26 @@ def pool_list():
     for username, cl in pool.items():
         try:
             info = cl.account_info()
-            accounts.append({"username": username, "followers": info.follower_count, "following": info.following_count})
+            accounts.append({
+                "username": username,
+                "full_name": info.full_name,
+                "followers": info.follower_count,
+                "following": info.following_count,
+                "pic": str(info.profile_pic_url),
+            })
         except Exception:
-            accounts.append({"username": username, "followers": 0, "following": 0})
+            accounts.append({"username": username, "full_name": "?", "followers": 0, "following": 0, "pic": ""})
     return {"accounts": accounts, "total": len(accounts)}
 
 
-tasks = {}
+tasks: dict[str, dict] = {}
 
 
 @app.get("/task/{task_id}")
 def task_status(task_id: str):
     t = tasks.get(task_id)
     if not t:
-        raise HTTPException(404, "Task bulunamadi")
+        raise HTTPException(404, "Gorev bulunamadi")
     return t
 
 
@@ -99,25 +126,25 @@ def task_status(task_id: str):
 def task_cancel(task_id: str):
     t = tasks.get(task_id)
     if not t:
-        raise HTTPException(404, "Task bulunamadi")
-    t["cancelled"] = True
-    return {"status": "ok"}
+        raise HTTPException(404, "Gorev bulunamadi")
+    t["cancel"] = True
+    return {"status": "iptal ediliyor"}
 
 
-def run_task(task_id, func, accounts_dict, *args):
-    tasks[task_id] = {"status": "running", "progress": 0, "total": len(accounts_dict), "results": [], "cancelled": False}
-    for i, (username, cl) in enumerate(accounts_dict.items()):
-        if tasks[task_id].get("cancelled"):
-            tasks[task_id]["status"] = "cancelled"
-            return
+def _like_worker(task_id: str, shortcode: str):
+    task = tasks[task_id]
+    for i, (username, cl) in enumerate(list(pool.items())):
+        if task.get("cancel"):
+            break
         try:
-            result = func(cl, *args)
-            tasks[task_id]["results"].append({"username": username, "status": "ok", "detail": str(result)})
+            media_id = cl.media_pk_from_code(shortcode)
+            cl.media_like(media_id)
+            task["done_accounts"].append(username)
         except Exception as e:
-            tasks[task_id]["results"].append({"username": username, "status": "error", "detail": str(e)})
-        tasks[task_id]["progress"] = i + 1
-        time.sleep(random.randint(3, 8))
-    tasks[task_id]["status"] = "done"
+            task["failed_accounts"].append({"username": username, "error": str(e)})
+        task["progress"] = i + 1
+        time.sleep(random.uniform(3, 8))
+    task["status"] = "done"
 
 
 @app.post("/like")
@@ -125,13 +152,35 @@ def auto_like(req: LinkRequest):
     if not pool:
         raise HTTPException(400, "Havuzda hesap yok")
     shortcode = extract_shortcode(req.link)
-    task_id = f"like_{shortcode}_{int(time.time())}"
-    def do_like(cl):
-        media_id = cl.media_pk_from_code(shortcode)
-        return cl.media_like(media_id)
-    t = threading.Thread(target=run_task, args=(task_id, do_like, dict(pool)))
-    t.start()
-    return {"task_id": task_id, "total": len(pool)}
+    task_id = f"like_{int(time.time())}"
+    tasks[task_id] = {
+        "type": "like",
+        "status": "running",
+        "progress": 0,
+        "total": len(pool),
+        "done_accounts": [],
+        "failed_accounts": [],
+    }
+    threading.Thread(target=_like_worker, args=(task_id, shortcode), daemon=True).start()
+    return {"status": "started", "task_id": task_id, "total": len(pool)}
+
+
+def _follow_worker(task_id: str, target_username: str):
+    task = tasks[task_id]
+    target_user_id = None
+    for i, (username, cl) in enumerate(list(pool.items())):
+        if task.get("cancel"):
+            break
+        try:
+            if target_user_id is None:
+                target_user_id = cl.user_id_from_username(target_username)
+            cl.user_follow(target_user_id)
+            task["done_accounts"].append(username)
+        except Exception as e:
+            task["failed_accounts"].append({"username": username, "error": str(e)})
+        task["progress"] = i + 1
+        time.sleep(random.uniform(5, 15))
+    task["status"] = "done"
 
 
 @app.post("/follow")
@@ -139,13 +188,34 @@ def auto_follow(req: LinkRequest):
     if not pool:
         raise HTTPException(400, "Havuzda hesap yok")
     target = extract_username_from_link(req.link)
-    task_id = f"follow_{target}_{int(time.time())}"
-    def do_follow(cl):
-        user_id = cl.user_id_from_username(target)
-        return cl.user_follow(user_id)
-    t = threading.Thread(target=run_task, args=(task_id, do_follow, dict(pool)))
-    t.start()
-    return {"task_id": task_id, "total": len(pool)}
+    task_id = f"follow_{int(time.time())}"
+    tasks[task_id] = {
+        "type": "follow",
+        "status": "running",
+        "progress": 0,
+        "total": len(pool),
+        "done_accounts": [],
+        "failed_accounts": [],
+    }
+    threading.Thread(target=_follow_worker, args=(task_id, target), daemon=True).start()
+    return {"status": "started", "task_id": task_id, "total": len(pool)}
+
+
+def _comment_worker(task_id: str, shortcode: str, comments: list[str]):
+    task = tasks[task_id]
+    for i, (username, cl) in enumerate(list(pool.items())):
+        if task.get("cancel"):
+            break
+        try:
+            media_id = cl.media_pk_from_code(shortcode)
+            text = random.choice(comments)
+            cl.media_comment(media_id, text)
+            task["done_accounts"].append({"username": username, "comment": text})
+        except Exception as e:
+            task["failed_accounts"].append({"username": username, "error": str(e)})
+        task["progress"] = i + 1
+        time.sleep(random.uniform(5, 15))
+    task["status"] = "done"
 
 
 @app.post("/comment")
@@ -153,13 +223,16 @@ def auto_comment(req: CommentLinkRequest):
     if not pool:
         raise HTTPException(400, "Havuzda hesap yok")
     if not req.comments:
-        raise HTTPException(400, "Yorum listesi bos")
+        raise HTTPException(400, "En az bir yorum yazin")
     shortcode = extract_shortcode(req.link)
-    task_id = f"comment_{shortcode}_{int(time.time())}"
-    def do_comment(cl):
-        media_id = cl.media_pk_from_code(shortcode)
-        text = random.choice(req.comments)
-        return cl.media_comment(media_id, text)
-    t = threading.Thread(target=run_task, args=(task_id, do_comment, dict(pool)))
-    t.start()
-    return {"task_id": task_id, "total": len(pool)}
+    task_id = f"comment_{int(time.time())}"
+    tasks[task_id] = {
+        "type": "comment",
+        "status": "running",
+        "progress": 0,
+        "total": len(pool),
+        "done_accounts": [],
+        "failed_accounts": [],
+    }
+    threading.Thread(target=_comment_worker, args=(task_id, shortcode, req.comments), daemon=True).start()
+    return {"status": "started", "task_id": task_id, "total": len(pool)}
