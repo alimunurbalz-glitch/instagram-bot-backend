@@ -55,14 +55,20 @@ def pool_add(req: AccountRequest):
     try:
         cl.login(req.username, req.password)
     except ChallengeRequired:
+        contact = ""
+        method = ""
         try:
-            last_json = cl.last_json or {}
-            step_data = last_json.get("step_data", {})
-            contact = step_data.get("contact_point", "")
-            method = last_json.get("step_name", "")
+            cl.challenge_code_handler = lambda u, c: ""
+            api_path = cl.last_json.get("challenge", {}).get("api_path", "")
+            if api_path:
+                resp = cl.private.get(f"https://i.instagram.com/api/v1{api_path}?choice=1")
+                challenge_data = resp.json()
+                step_data = challenge_data.get("step_data", {})
+                contact = step_data.get("contact_point", "")
+                method = challenge_data.get("step_name", "")
+                cl.last_json = challenge_data
         except Exception:
-            contact = ""
-            method = ""
+            pass
         pending_challenges[req.username] = {"client": cl, "password": req.password}
         msg = "Instagram dogrulama kodu gonderdi."
         if contact:
