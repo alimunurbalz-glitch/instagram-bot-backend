@@ -1,27 +1,19 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from instagrapi import Client
-from instagrapi.exceptions import ChallengeRequired
 import time
 import random
 import threading
 import re
-import traceback
 
 app = FastAPI(title="Instagram Bot API")
 
 pool: dict[str, Client] = {}
-pending_challenges: dict[str, dict] = {}
 
 
-class AccountRequest(BaseModel):
+class SessionRequest(BaseModel):
     username: str
-    password: str
-
-
-class ChallengeRequest(BaseModel):
-    username: str
-    code: str
+    session_id: str
 
 
 class LinkRequest(BaseModel):
@@ -48,72 +40,31 @@ def extract_username_from_link(link: str) -> str:
 
 
 @app.post("/pool/add")
-def pool_add(req: AccountRequest):
+def pool_add(req: SessionRequest):
     if req.username in pool:
         raise HTTPException(400, "Bu hesap zaten havuzda")
     cl = Client()
     cl.delay_range = [2, 5]
     try:
-        cl.login(req.username, req.password)
-    except ChallengeRequired:
-        contact = ""
-        method = ""
-        try:
-            api_path = ""
-            if hasattr(cl, 'last_json') and cl.last_json:
-                challenge = cl.last_json.get("challenge", {})
-                if challenge:
-                    api_path = challenge.get("api_path", "")
-            if api_path:
-                resp = cl.private.get(f"https://i.instagram.com/api/v1{api_path}?choice=1")
-                challenge_data = resp.json()
-                step_data = challenge_data.get("step_data", {})
-                contact = step_data.get("contact_point", "")
-                method = challenge_data.get("step_name", "")
-                cl.last_json = challenge_data
-        except Exception as ex:
-            print(f"Challenge detail error: {ex}")
-            traceback.print_exc()
-        pending_challenges[req.username] = {"client": cl, "password": req.password}
-        msg = "Instagram dogrulama kodu gonderdi."
-        if contact:
-            msg += f" Kod suna gitti: {contact}"
-        return {"status": "challenge", "message": msg, "contact": contact, "method": method}
+        cl.login_by_sessionid(req.session_id)
+        info = cl.account_info()
+        actual_username = info.username
+        pool[actual_username] = cl
+        return {
+            "status": "ok",
+            "message": f"{actual_username} eklendi",
+            "pool_size": len(pool),
+            "username": actual_username,
+            "full_name": info.full_name
+        }
     except Exception as e:
-        tb = traceback.format_exc()
-        print(f"Login error: {e}")
-        print(tb)
-        raise HTTPException(400, f"{str(e)}\n\nTraceback:\n{tb}")
-    pool[req.username] = cl
-    return {"status": "ok", "message": f"{req.username} eklendi", "pool_size": len(pool)}
-
-
-@app.post("/pool/challenge")
-def pool_challenge(req: ChallengeRequest):
-    pending = pending_challenges.get(req.username)
-    if not pending:
-        raise HTTPException(404, "Bu hesap icin bekleyen dogrulama yok.")
-    cl = pending["client"]
-    try:
-        cl.challenge_code_handler = lambda username, choice: req.code
-        cl.challenge_resolve(cl.last_json)
-        cl.login(req.username, pending["password"])
-        pool[req.username] = cl
-        del pending_challenges[req.username]
-        return {"status": "ok", "message": f"{req.username} eklendi", "pool_size": len(pool)}
-    except Exception as e:
-        del pending_challenges[req.username]
-        raise HTTPException(400, f"Dogrulama basarisiz: {str(e)}")
+        raise HTTPException(400, f"Giris basarisiz: {str(e)}")
 
 
 @app.post("/pool/remove")
-def pool_remove(req: AccountRequest):
+def pool_remove(req: SessionRequest):
     cl = pool.pop(req.username, None)
     if cl:
-        try:
-            cl.logout()
-        except Exception:
-            pass
         return {"status": "ok", "message": f"{req.username} cikarildi"}
     raise HTTPException(404, "Hesap havuzda bulunamadi")
 
