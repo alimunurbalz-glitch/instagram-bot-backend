@@ -6,7 +6,6 @@ import time
 import random
 import threading
 import re
-import uuid
 
 app = FastAPI(title="Instagram Bot API")
 
@@ -34,49 +33,25 @@ class CommentLinkRequest(BaseModel):
 
 
 def extract_shortcode(link: str) -> str:
-    m = re.search(r"instagram\.com/(?:p|reel)/([A-Za-z0-9_-]+)", link)
+    m = re.search(r"instagram\\.com/(?:p|reel)/([A-Za-z0-9_-]+)", link)
     if not m:
         raise HTTPException(400, "Gecersiz post linki")
     return m.group(1)
 
 
 def extract_username_from_link(link: str) -> str:
-    m = re.search(r"instagram\.com/([A-Za-z0-9_.]+)", link)
+    m = re.search(r"instagram\\.com/([A-Za-z0-9_.]+)", link)
     if not m:
         raise HTTPException(400, "Gecersiz profil linki")
     return m.group(1)
-
-
-def create_client():
-    cl = Client()
-    cl.delay_range = [2, 5]
-    cl.set_locale("tr_TR")
-    cl.set_country_code(90)
-    cl.set_timezone_offset(10800)
-    cl.set_device({
-        "app_version": "352.0.0.17.98",
-        "android_version": 34,
-        "android_release": "14",
-        "dpi": "480dpi",
-        "resolution": "1080x2400",
-        "manufacturer": "Samsung",
-        "device": "dm3q",
-        "model": "SM-S926B",
-        "cpu": "qcom",
-        "version_code": "556131406",
-    })
-    cl.set_user_agent(
-        "Instagram 352.0.0.17.98 Android (34/14; 480dpi; 1080x2400; "
-        "Samsung; SM-S926B; dm3q; qcom; tr_TR; 556131406)"
-    )
-    return cl
 
 
 @app.post("/pool/add")
 def pool_add(req: AccountRequest):
     if req.username in pool:
         raise HTTPException(400, "Bu hesap zaten havuzda")
-    cl = create_client()
+    cl = Client()
+    cl.delay_range = [2, 5]
     try:
         cl.login(req.username, req.password)
     except ChallengeRequired:
