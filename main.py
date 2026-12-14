@@ -12,7 +12,7 @@ pool: dict[str, Client] = {}
 
 
 class SessionRequest(BaseModel):
-    username: str
+    username: str = ""
     session_id: str
 
 
@@ -39,16 +39,23 @@ def extract_username_from_link(link: str) -> str:
     return m.group(1)
 
 
+def clean_session_id(raw: str) -> str:
+    return raw.replace("\n", "").replace("\r", "").replace(" ", "").strip()
+
+
 @app.post("/pool/add")
 def pool_add(req: SessionRequest):
-    if req.username in pool:
-        raise HTTPException(400, "Bu hesap zaten havuzda")
+    sid = clean_session_id(req.session_id)
+    if not sid:
+        raise HTTPException(400, "Session ID bos")
     cl = Client()
     cl.delay_range = [2, 5]
     try:
-        cl.login_by_sessionid(req.session_id)
+        cl.login_by_sessionid(sid)
         info = cl.account_info()
         actual_username = info.username
+        if actual_username in pool:
+            raise HTTPException(400, "Bu hesap zaten havuzda")
         pool[actual_username] = cl
         return {
             "status": "ok",
@@ -57,6 +64,8 @@ def pool_add(req: SessionRequest):
             "username": actual_username,
             "full_name": info.full_name
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, f"Giris basarisiz: {str(e)}")
 
