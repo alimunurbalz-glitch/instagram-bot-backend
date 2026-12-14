@@ -50,7 +50,7 @@ def extract_username_from_link(link: str) -> str:
 def pool_add(req: AccountRequest):
     if req.username in pool:
         raise HTTPException(400, "Bu hesap zaten havuzda")
-    cl = Client(override_app_version=True)
+    cl = Client()
     cl.delay_range = [2, 5]
     try:
         cl.login(req.username, req.password)
