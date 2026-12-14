@@ -55,8 +55,19 @@ def pool_add(req: AccountRequest):
     try:
         cl.login(req.username, req.password)
     except ChallengeRequired:
+        try:
+            last_json = cl.last_json or {}
+            step_data = last_json.get("step_data", {})
+            contact = step_data.get("contact_point", "")
+            method = last_json.get("step_name", "")
+        except Exception:
+            contact = ""
+            method = ""
         pending_challenges[req.username] = {"client": cl, "password": req.password}
-        return {"status": "challenge", "message": "Instagram dogrulama kodu gonderdi. E-postani veya telefonunu kontrol et."}
+        msg = "Instagram dogrulama kodu gonderdi."
+        if contact:
+            msg += f" Kod suna gitti: {contact}"
+        return {"status": "challenge", "message": msg, "contact": contact, "method": method}
     except Exception as e:
         raise HTTPException(400, str(e))
     pool[req.username] = cl
