@@ -52,6 +52,9 @@ def pool_add(req: AccountRequest):
         raise HTTPException(400, "Bu hesap zaten havuzda")
     cl = Client()
     cl.delay_range = [2, 5]
+    cl.set_locale("tr_TR")
+    cl.set_country_code(90)
+    cl.set_timezone_offset(10800)
     try:
         cl.login(req.username, req.password)
     except ChallengeRequired:
