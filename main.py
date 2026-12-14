@@ -5,10 +5,50 @@ import time
 import random
 import threading
 import re
+import json
+import os
 
 app = FastAPI(title="Instagram Bot API")
 
+SESSIONS_FILE = "/tmp/sessions.json"
+
 pool: dict[str, Client] = {}
+
+
+def save_sessions():
+    data = {}
+    for username, cl in pool.items():
+        try:
+            settings = cl.get_settings()
+            data[username] = settings
+        except Exception:
+            pass
+    try:
+        with open(SESSIONS_FILE, "w") as f:
+            json.dump(data, f)
+    except Exception:
+        pass
+
+
+def load_sessions():
+    if not os.path.exists(SESSIONS_FILE):
+        return
+    try:
+        with open(SESSIONS_FILE, "r") as f:
+            data = json.load(f)
+        for username, settings in data.items():
+            try:
+                cl = Client()
+                cl.set_settings(settings)
+                cl.login_by_sessionid(settings.get("authorization_data", {}).get("sessionid", ""))
+                pool[username] = cl
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+load_sessions()
 
 
 class SessionRequest(BaseModel):
@@ -57,6 +97,7 @@ def pool_add(req: SessionRequest):
         if actual_username in pool:
             raise HTTPException(400, "Bu hesap zaten havuzda")
         pool[actual_username] = cl
+        save_sessions()
         return {
             "status": "ok",
             "message": f"{actual_username} eklendi",
@@ -74,6 +115,7 @@ def pool_add(req: SessionRequest):
 def pool_remove(req: SessionRequest):
     cl = pool.pop(req.username, None)
     if cl:
+        save_sessions()
         return {"status": "ok", "message": f"{req.username} cikarildi"}
     raise HTTPException(404, "Hesap havuzda bulunamadi")
 
