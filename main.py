@@ -80,7 +80,10 @@ def pool_add(req: AccountRequest):
             msg += f" Kod suna gitti: {contact}"
         return {"status": "challenge", "message": msg, "contact": contact, "method": method}
     except Exception as e:
-        raise HTTPException(400, str(e))
+        tb = traceback.format_exc()
+        print(f"Login error: {e}")
+        print(tb)
+        raise HTTPException(400, f"{str(e)}\n\nTraceback:\n{tb}")
     pool[req.username] = cl
     return {"status": "ok", "message": f"{req.username} eklendi", "pool_size": len(pool)}
 
