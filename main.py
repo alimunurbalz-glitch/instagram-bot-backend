@@ -6,6 +6,7 @@ import time
 import random
 import threading
 import re
+import traceback
 
 app = FastAPI(title="Instagram Bot API")
 
@@ -33,14 +34,14 @@ class CommentLinkRequest(BaseModel):
 
 
 def extract_shortcode(link: str) -> str:
-    m = re.search(r"instagram\\.com/(?:p|reel)/([A-Za-z0-9_-]+)", link)
+    m = re.search(r"instagram\.com/(?:p|reel)/([A-Za-z0-9_-]+)", link)
     if not m:
         raise HTTPException(400, "Gecersiz post linki")
     return m.group(1)
 
 
 def extract_username_from_link(link: str) -> str:
-    m = re.search(r"instagram\\.com/([A-Za-z0-9_.]+)", link)
+    m = re.search(r"instagram\.com/([A-Za-z0-9_.]+)", link)
     if not m:
         raise HTTPException(400, "Gecersiz profil linki")
     return m.group(1)
@@ -58,8 +59,11 @@ def pool_add(req: AccountRequest):
         contact = ""
         method = ""
         try:
-            cl.challenge_code_handler = lambda u, c: ""
-            api_path = cl.last_json.get("challenge", {}).get("api_path", "")
+            api_path = ""
+            if hasattr(cl, 'last_json') and cl.last_json:
+                challenge = cl.last_json.get("challenge", {})
+                if challenge:
+                    api_path = challenge.get("api_path", "")
             if api_path:
                 resp = cl.private.get(f"https://i.instagram.com/api/v1{api_path}?choice=1")
                 challenge_data = resp.json()
@@ -67,8 +71,9 @@ def pool_add(req: AccountRequest):
                 contact = step_data.get("contact_point", "")
                 method = challenge_data.get("step_name", "")
                 cl.last_json = challenge_data
-        except Exception:
-            pass
+        except Exception as ex:
+            print(f"Challenge detail error: {ex}")
+            traceback.print_exc()
         pending_challenges[req.username] = {"client": cl, "password": req.password}
         msg = "Instagram dogrulama kodu gonderdi."
         if contact:
@@ -171,12 +176,8 @@ def auto_like(req: LinkRequest):
     shortcode = extract_shortcode(req.link)
     task_id = f"like_{int(time.time())}"
     tasks[task_id] = {
-        "type": "like",
-        "status": "running",
-        "progress": 0,
-        "total": len(pool),
-        "done_accounts": [],
-        "failed_accounts": [],
+        "type": "like", "status": "running", "progress": 0,
+        "total": len(pool), "done_accounts": [], "failed_accounts": [],
     }
     threading.Thread(target=_like_worker, args=(task_id, shortcode), daemon=True).start()
     return {"status": "started", "task_id": task_id, "total": len(pool)}
@@ -207,12 +208,8 @@ def auto_follow(req: LinkRequest):
     target = extract_username_from_link(req.link)
     task_id = f"follow_{int(time.time())}"
     tasks[task_id] = {
-        "type": "follow",
-        "status": "running",
-        "progress": 0,
-        "total": len(pool),
-        "done_accounts": [],
-        "failed_accounts": [],
+        "type": "follow", "status": "running", "progress": 0,
+        "total": len(pool), "done_accounts": [], "failed_accounts": [],
     }
     threading.Thread(target=_follow_worker, args=(task_id, target), daemon=True).start()
     return {"status": "started", "task_id": task_id, "total": len(pool)}
@@ -244,12 +241,8 @@ def auto_comment(req: CommentLinkRequest):
     shortcode = extract_shortcode(req.link)
     task_id = f"comment_{int(time.time())}"
     tasks[task_id] = {
-        "type": "comment",
-        "status": "running",
-        "progress": 0,
-        "total": len(pool),
-        "done_accounts": [],
-        "failed_accounts": [],
+        "type": "comment", "status": "running", "progress": 0,
+        "total": len(pool), "done_accounts": [], "failed_accounts": [],
     }
     threading.Thread(target=_comment_worker, args=(task_id, shortcode, req.comments), daemon=True).start()
     return {"status": "started", "task_id": task_id, "total": len(pool)}
